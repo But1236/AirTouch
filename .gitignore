@@ -68,3 +68,13 @@ desktop.ini
 
 # ---- personal notes ----
 .toeit/
+
+# ---- local toolchain / build residue (never commit) ----
+.android-home/
+_cc/
+.idea/caches/
+
+
+# ---- local working note, not part of the repo ----
+docs/vibration-task.md
+

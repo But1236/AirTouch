@@ -32,6 +32,7 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableFloatStateOf
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.State
 import androidx.compose.runtime.remember
@@ -329,10 +330,15 @@ fun TactileSurfaceButton(
     activeRing: Boolean = false,
     enabled: Boolean = true,
     contentPadding: PaddingValues = PaddingValues(horizontal = 18.dp, vertical = 14.dp),
+    /** 按下时的语义触感（见 [HapticCue]）：复位键用 RESET_SNAP、中键用 MOUSE_CLICK，默认普通按键。 */
+    pressCue: HapticCue = HapticCue.KEY_TAP,
     content: @Composable RowScope.() -> Unit,
 ) {
     val colors = AirTouchTokens.colors
-    val haptics = rememberAirTouchHaptics()
+    val crisp = rememberCrispHaptics()
+    // 回调走 rememberUpdatedState、pointerInput 不以回调为 key：父级重组不会打断正在按的手势
+    // （否则松手的 onTap 会被自己的重组吃掉，只剩按下那一下震动）。
+    val currentOnClick by rememberUpdatedState(onClick)
     var pressed by remember { mutableStateOf(false) }
     val press by animateFloatAsState(if (pressed) 1f else 0f, label = "tactilePress")
     val scale by animateFloatAsState(if (pressed) 0.975f else 1f, label = "tactileScale")
@@ -343,16 +349,16 @@ fun TactileSurfaceButton(
                 scaleX = scale
                 scaleY = scale
             }
-            .pointerInput(onClick, enabled) {
+            .pointerInput(enabled) {
                 if (!enabled) return@pointerInput
                 detectTapGestures(
                     onPress = {
                         pressed = true
-                        haptics.tick()
+                        crisp.play(pressCue)
                         tryAwaitRelease()
                         pressed = false
                     },
-                    onTap = { onClick() },
+                    onTap = { currentOnClick() },
                 )
             }
             .drawWithContent {
@@ -396,7 +402,7 @@ fun TactileHoldButton(
     content: @Composable RowScope.() -> Unit,
 ) {
     val colors = AirTouchTokens.colors
-    val haptics = rememberAirTouchHaptics()
+    val crisp = rememberCrispHaptics()
     val currentHoldChange by rememberUpdatedState(onHoldChange)
     var pressed by remember { mutableStateOf(false) }
     val lit = pressed || held
@@ -419,11 +425,12 @@ fun TactileHoldButton(
                 detectTapGestures(
                     onPress = {
                         pressed = true
-                        // 按住型 = 鼠标物理键：按下就是「拖拽开始」，用稍强的 click 档
-                        haptics.click()
+                        // 实体鼠标键的非对称手感：按下是"咔哒"（CLICK/0.85），抬起是更轻的一下（TICK/0.45）
+                        crisp.mouseDown()
                         currentHoldChange(true)
                         tryAwaitRelease()
                         pressed = false
+                        crisp.mouseUp()
                         currentHoldChange(false)
                     },
                 )
@@ -497,11 +504,23 @@ fun TactileToggleSwitch(
     onCheckedChange: (Boolean) -> Unit,
     modifier: Modifier = Modifier,
     enabled: Boolean = true,
+    /** 小一号（52×30）：给「两个开关并排一行」的紧凑卡片用，半屏宽塞得下。 */
+    compact: Boolean = false,
 ) {
     val colors = AirTouchTokens.colors
-    val haptics = rememberAirTouchHaptics()
+    val crisp = rememberCrispHaptics()
+    // **必须走 rememberUpdatedState**：`pointerInput(enabled)` 的 key 永远不变（enabled 恒为 true），
+    // 手势块里直接读 `checked` 会把值**冻结在启动这个协程时的第一份组合**上 ——
+    // 于是开关只能按动一次：关掉之后再点还是算"关"，得退出设置页重进才能再打开（用户报的 bug）。
+    val currentChecked by rememberUpdatedState(checked)
+    val currentOnChange by rememberUpdatedState(onCheckedChange)
     val density = LocalDensity.current
-    val travelPx = with(density) { 32.dp.toPx() }
+    // 轨道尺寸与滑块行程全部由这两个数派生，改尺寸不用改别处：
+    // 内容区 = 轨道 - 上下左右各 4dp 内边距，滑块直径 = 内容区高度，行程 = 内容区宽度 - 滑块直径。
+    val trackWidth = if (compact) 52.dp else 72.dp
+    val trackHeight = if (compact) 30.dp else 40.dp
+    val thumbSize = trackHeight - 8.dp
+    val travelPx = with(density) { (trackWidth - 8.dp - thumbSize).toPx() }
     val offsetPx by animateFloatAsState(
         targetValue = if (checked) travelPx else 0f,
         label = "tactileSwitchThumb",
@@ -509,14 +528,16 @@ fun TactileToggleSwitch(
 
     Box(
         modifier = modifier
-            .size(width = 72.dp, height = 40.dp)
+            .size(width = trackWidth, height = trackHeight)
             .clip(RoundedCornerShape(50))
             .neuWellBackground(colors, AirTouchDimens.radiusPill)
-            .pointerInput(checked, enabled) {
+            .pointerInput(enabled) {
                 if (!enabled) return@pointerInput
                 detectTapGestures(onTap = {
-                    haptics.tick()
-                    onCheckedChange(!checked)
+                    val target = !currentChecked
+                    // 开关的非对称手感：开 = 锁定（明显咔哒），关 = 解锁（更轻）
+                    crisp.modifierToggle(locked = target)
+                    currentOnChange(target)
                 })
             }
             .padding(4.dp),
@@ -524,17 +545,17 @@ fun TactileToggleSwitch(
         Box(
             modifier = Modifier
                 .offset { IntOffset(offsetPx.roundToInt(), 0) }
-                .size(32.dp)
+                .size(thumbSize)
                 .drawWithContent {
                     drawToggleThumb(colors, checked)
                     drawContent()
                 },
             contentAlignment = Alignment.Center,
         ) {
-            // 防滑纹路：两条 1.5dp × 10dp 竖纹（蓝图 ::before / ::after）
+            // 防滑纹路：两条竖纹（蓝图 ::before / ::after）
             Row(horizontalArrangement = Arrangement.spacedBy(2.dp)) {
                 val ridge = Modifier
-                    .size(width = 1.5.dp, height = 12.dp)
+                    .size(width = 1.5.dp, height = if (compact) 8.dp else 12.dp)
                     .background(Color.Black.copy(alpha = 0.16f), RoundedCornerShape(2.dp))
                 Box(ridge)
                 Box(ridge)
@@ -587,14 +608,24 @@ fun TactileSlider(
     onValueChange: (Float) -> Unit,
     modifier: Modifier = Modifier,
     valueRange: ClosedFloatingPointRange<Float> = 0.5f..3f,
+    /** 刻度数量：拖动跨越一格响一次（`0.5f..3f` + 25 格 = 每 0.1 一格，与 `%.1fx` 显示一致）。 */
+    stepCount: Int = 25,
 ) {
     val colors = AirTouchTokens.colors
+    val crisp = rememberCrispHaptics()
     var widthPx by remember { mutableFloatStateOf(1f) }
+    // 上一次停在哪个刻度：只有**跨格**才响，同一格内连续拖动不重复震（严禁每帧触发）
+    var lastStep by remember { mutableIntStateOf(Int.MIN_VALUE) }
     val fraction = ((value - valueRange.start) / (valueRange.endInclusive - valueRange.start))
         .coerceIn(0f, 1f)
 
     fun updateFromX(x: Float) {
         val f = (x / widthPx.coerceAtLeast(1f)).coerceIn(0f, 1f)
+        val step = (f * stepCount).roundToInt()
+        if (step != lastStep) {
+            lastStep = step
+            crisp.sliderTick()
+        }
         onValueChange(valueRange.start + f * (valueRange.endInclusive - valueRange.start))
     }
 
@@ -683,8 +714,18 @@ fun TactileSegmentedControl(
     modifier: Modifier = Modifier,
 ) {
     val colors = AirTouchTokens.colors
+    val crisp = rememberCrispHaptics()
     val count = items.size.coerceAtLeast(1)
     val safeIndex = selectedIndex.coerceIn(0, count - 1)
+    // 只有**真正换段**才响一次：手指在同段内滑动不该每帧都震
+    var lastAnnounced by remember { mutableIntStateOf(safeIndex) }
+
+    fun announce(idx: Int) {
+        if (idx != lastAnnounced) {
+            lastAnnounced = idx
+            crisp.keyTap()
+        }
+    }
 
     BoxWithConstraints(
         modifier = modifier
@@ -695,12 +736,14 @@ fun TactileSegmentedControl(
             .pointerInput(count) {
                 detectTapGestures(onTap = { pos ->
                     val idx = (pos.x / size.width * count).toInt().coerceIn(0, count - 1)
+                    announce(idx)
                     onSelected(idx)
                 })
             }
             .pointerInput(count) {
                 detectHorizontalDragGestures { change, _ ->
                     val idx = (change.position.x / size.width * count).toInt().coerceIn(0, count - 1)
+                    announce(idx)
                     onSelected(idx)
                     change.consume()
                 }
@@ -845,7 +888,10 @@ fun TactileScrollWheel(
     onClick: () -> Unit = {},
 ) {
     val colors = AirTouchTokens.colors
-    val haptics = rememberAirTouchHaptics()
+    val crisp = rememberCrispHaptics()
+    // 回调走 rememberUpdatedState、pointerInput 不拿它当 key：
+    // 以回调为 key 会让父级每次重组都重启手势检测（按下响、松手的 onTap 丢）；不取最新值又会用旧 lambda。
+    val currentOnClick by rememberUpdatedState(onClick)
     var pressed by remember { mutableStateOf(false) }
     val press by animateFloatAsState(if (pressed) 1f else 0f, label = "scrollWheelPress")
 
@@ -856,15 +902,16 @@ fun TactileScrollWheel(
                 scaleX = 1f - press * 0.02f
                 scaleY = 1f - press * 0.02f
             }
-            .pointerInput(onClick) {
+            .pointerInput(Unit) {
                 detectTapGestures(
                     onPress = {
                         pressed = true
-                        haptics.tick()
+                        // 滚轮被按下去 = 中键按下（清脆的 CLICK），抬起在 onTap 里由调用方决定语义
+                        crisp.mouseDown()
                         tryAwaitRelease()
                         pressed = false
                     },
-                    onTap = { onClick() },
+                    onTap = { currentOnClick() },
                 )
             }
             .drawWithContent {

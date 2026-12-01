@@ -146,6 +146,8 @@ fun AirMouseScreen(
                     .height(AirTouchDimens.resetButtonHeight),
                 corner = AirTouchDimens.radiusPill,
                 contentPadding = PaddingValues(0.dp),
+                // 复位是"一次性归位"动作：QUICK_FALL + CLICK 的组合波形，比普通按键更有决断感
+                pressCue = HapticCue.RESET_SNAP,
             ) {
                 Text(
                     "复位",
@@ -182,8 +184,8 @@ private fun ScrollWheelArea(
     modifier: Modifier = Modifier,
 ) {
     val colors = AirTouchTokens.colors
-    // 滚轮刻度：稍强 click 档（真马达，见 rememberAirTouchHaptics）
-    val haptics = rememberAirTouchHaptics()
+    // 滚轮刻度：每发出 1 个单位滚轮增量响一次（见 CrispHaptics.scrollTick）
+    val crisp = rememberCrispHaptics()
     // State<Float> 传给 ribbedScrollWheel：拖动时只重绘纹路，不重组整页
     val ribOffset = remember { mutableFloatStateOf(0f) }
     var accumulated by remember { mutableFloatStateOf(0f) }
@@ -209,12 +211,12 @@ private fun ScrollWheelArea(
                             accumulated += drag
                             while (accumulated >= tick) {
                                 accumulated -= tick
-                                haptics.click()
+                                crisp.scrollTick()
                                 onScroll(1)
                             }
                             while (accumulated <= -tick) {
                                 accumulated += tick
-                                haptics.click()
+                                crisp.scrollTick()
                                 onScroll(-1)
                             }
                         },

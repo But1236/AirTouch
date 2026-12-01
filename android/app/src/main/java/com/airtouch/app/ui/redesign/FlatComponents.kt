@@ -76,6 +76,12 @@ import kotlinx.coroutines.launch
 
 enum class FlatKeyVariant { NORMAL, FUNCTION, ACCENT }
 
+/**
+ * 键帽**上滑**的触发阈值（r42）：固定 18.dp。
+ * 原来用 `viewConfiguration.touchSlop`（各机型 8~24dp 不等），同一套手感在不同手机上不一致。
+ */
+private val FlatKeySwipeUpThreshold = 18.dp
+
 /** 一键位描述；[modifierName] 非空时该键为粘滞修饰键。 */
 data class FlatKeySpec(
     val label: String,
@@ -262,10 +268,15 @@ fun FlatKeycap(
      * 震动只在按下那一下响（连删期间一次都不再震）。其余键的「松手才触发」语义完全不变。
      */
     repeatOnHold: Boolean = false,
+    /**
+     * 按下时的语义触感：普通键 [HapticCue.KEY_TAP]，粘滞修饰键由 [FlatKeyRow] 传
+     * MODIFIER_LOCK / MODIFIER_UNLOCK（开 / 关是两种手感）。
+     */
+    pressCue: HapticCue = HapticCue.KEY_TAP,
 ) {
     val colors = AirTouchTokens.colors
-    // 键帽按下震动：以前这里**没有任何 haptic 调用**，所以竖屏/全屏键盘按下去从来不震。
-    val haptics = rememberAirTouchHaptics()
+    // 键帽按下/上滑的触感（见 CrispHaptics.kt）
+    val crisp = rememberCrispHaptics()
     var pressed by remember { mutableStateOf(false) }
     // 上滑循环游标：九键一个键上有多个字母，连续上滑要依次发 b、c、a…（跨手势保留）
     var swipeCycle by remember { mutableIntStateOf(0) }
@@ -277,6 +288,9 @@ fun FlatKeycap(
     val currentOnClick by rememberUpdatedState(onClick)
     val currentSwipeUpKeys by rememberUpdatedState(swipeUpKeys)
     val currentOnSwipeUpKey by rememberUpdatedState(onSwipeUpKey)
+    // 按下那一下的触感也要取最新值：粘滞键的 cue 由 stickyLocked 推导（锁定 / 解锁是两种手感），
+    // 而 `pointerInput(repeatOnHold)` 的 key 不变、协程不会重启，直接读 pressCue 会一直是第一次那份。
+    val currentPressCue by rememberUpdatedState(pressCue)
     val scope = rememberCoroutineScope()
 
     val accentKey = stickyLocked || variant == FlatKeyVariant.ACCENT
@@ -306,14 +320,15 @@ fun FlatKeycap(
             .background(bg)
             .border(1.dp, borderColor, shape)
             .pointerInput(repeatOnHold) {
-                val slop = viewConfiguration.touchSlop
+                // 上滑阈值：固定 18.dp（原来用 viewConfiguration.touchSlop，各机型不一致）
+                val swipeThreshold = FlatKeySwipeUpThreshold.toPx()
                 awaitEachGesture {
                     val down = awaitFirstDown(requireUnconsumed = false)
                     var repeatJob: Job? = null
                     try {
                         pressed = true
-                        // 震动**只响按下这一下**：长按连删期间一次都不再震（r37 任务 4）
-                        haptics.tick()
+                        // 触感**只响按下这一下**：长按连删期间一次都不再震（r37 任务 4）
+                        crisp.play(currentPressCue)
                         if (repeatOnHold) {
                             // 退格类按键：按下**立刻**删一次，再按住满 400ms 开始每 60ms 删一次
                             currentOnClick()
@@ -333,14 +348,14 @@ fun FlatKeycap(
                             val change = event.changes.firstOrNull { it.id == down.id } ?: break
                             riseY += change.positionChange().y
                             val swipeKeys = currentSwipeUpKeys
-                            if (!swiped && swipeKeys.isNotEmpty() && riseY <= -slop) {
+                            if (!swiped && swipeKeys.isNotEmpty() && riseY <= -swipeThreshold) {
                                 // 上滑上档：取循环里的下一项，然后这次手势就交给它，不再算点按
                                 swiped = true
                                 // 退格键上滑＝清空输入：正在连删的话立即停，别一边清一边删
                                 repeatJob?.cancel()
                                 currentOnSwipeUpKey(swipeKeys[swipeCycle % swipeKeys.size])
                                 swipeCycle++
-                                haptics.click()
+                                crisp.keySwipeUp()
                             }
                             // 手指滑出键面：连删立即停（「滑出松手＝取消」的判定在下面按原样做）
                             if (repeatJob?.isActive == true && !insideKey(change.position, size)) {
@@ -466,6 +481,10 @@ fun FlatKeyRow(
             // 实际生效的上滑内容（清空哨兵 > 显式指定 > 自动推导）。角标与上滑动作都由它推出来，
             // 所以「上滑会输入什么」和「角标显示什么」永远一致，不需要逐键手写（r37 任务 2 / 5）。
             val swipe = effectiveSwipeUpKeys(spec, autoSwipeUp)
+            // 粘滞修饰键的按下触感要区分「这次是锁定还是解锁」：锁定 = 明显咔哒，解锁 = 更轻的一下
+            val pressCue = spec.modifierName?.let { name ->
+                if (stickyLocked(name)) HapticCue.MODIFIER_UNLOCK else HapticCue.MODIFIER_LOCK
+            } ?: HapticCue.KEY_TAP
             FlatKeycap(
                 label = spec.label,
                 subLabel = spec.subLabel,
@@ -474,6 +493,7 @@ fun FlatKeyRow(
                 stickyLocked = spec.modifierName?.let(stickyLocked) ?: false,
                 cornerLabel = swipeCornerLabel(spec, swipe),
                 repeatOnHold = spec.repeatOnHold,
+                pressCue = pressCue,
                 onClick = {
                     if (spec.modifierName != null) {
                         onAction(RedesignAction.ToggleSticky(spec.modifierName))
@@ -498,7 +518,8 @@ fun FlatKeyRow(
  * - 横向胶囊滑轨 + 中心可拖动滑块（纯扁平，键盘页风格隔离）；
  * - **只识别水平方向**：按住左右拖过阈值触发 ← / →（支持连续步进）。纵向位移一律丢弃、
  *   小球也不跟着上下跑，松手回中 —— 以前上下拨动会发 ↑ / ↓，用户明确不要；
- * - 每次触发用 [AirTouchHapticStrength.CLICK] 档震动（真马达，见 [rememberAirTouchHaptics]）；
+ * - 每次跨越一个步进用 [HapticCue.SLIDER_TICK]（轻刻度）震动，松手回中用
+ *   [HapticCue.SLIDER_SPRING_BACK]（QUICK_FALL + THUD 组合波形）——见 [CrispHaptics]；
  * - 松手用 Animatable + spring 物理动画自动回弹归位。
  */
 @Composable
@@ -509,14 +530,15 @@ fun LinearSwipeJoystick(
         .height(AirTouchDimens.portraitKeyHeight),
 ) {
     val colors = AirTouchTokens.colors
-    val haptics = rememberAirTouchHaptics()
+    val crisp = rememberCrispHaptics()
     val scope = rememberCoroutineScope()
     val offsetX = remember { Animatable(0f) }
     var stepX by remember { mutableFloatStateOf(0f) }
 
     fun tick(dir: String) {
         onDirection(dir)
-        haptics.click()
+        // 单轴滑块跨越刻度：轻刻度触感，不用 click 那么重
+        crisp.sliderTick()
     }
 
     fun springBack() {
@@ -529,7 +551,8 @@ fun LinearSwipeJoystick(
                 ),
             )
         }
-        haptics.click()
+        // 松手回弹归零：组合波形（QUICK_FALL + THUD），和"咔"一下归位的手感对得上
+        crisp.sliderSpringBack()
     }
 
     Box(

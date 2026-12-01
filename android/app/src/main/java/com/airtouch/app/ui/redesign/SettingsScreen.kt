@@ -24,6 +24,7 @@ import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableFloatStateOf
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.remember
 import android.widget.Toast
 import androidx.compose.ui.platform.LocalContext
@@ -38,6 +39,7 @@ import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.tooling.preview.Preview
 import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.dp
@@ -111,39 +113,40 @@ fun SettingsScreen(
                 onCheckedChange = { onAction(RedesignAction.SetLeftHand(it)) },
             )
 
-            // 空中鼠标轴向：手机握持姿势因人而异，上下/左右各给一个反相开关
-            SettingToggleRow(
-                title = "鼠标反向（上下）",
-                subtitle = "顶部向自己倾斜时，光标改成向下移动",
-                checked = state.airMouseInvertY,
-                onCheckedChange = { onAction(RedesignAction.SetAirMouseInvertY(it)) },
-            )
-            SettingToggleRow(
-                title = "鼠标反向（左右）",
-                subtitle = "手腕向左转时，光标改成向右移动",
-                checked = state.airMouseInvertX,
-                onCheckedChange = { onAction(RedesignAction.SetAirMouseInvertX(it)) },
-            )
+            // 空中鼠标轴向：手机握持姿势因人而异，上下/左右各给一个反相开关。
+            // 两个开关并排放在**同一行**、但各自是独立容器（用户要求）。没有小字、开关与别处**同尺寸**，
+            // 容器高度也和其他设置行**一样高**（见 SettingToggleCard 的高度算法）。
+            Row(horizontalArrangement = Arrangement.spacedBy(AirTouchDimens.rowGap)) {
+                SettingToggleCard(
+                    title = "反向 ↑↓",
+                    checked = state.airMouseInvertY,
+                    onCheckedChange = { onAction(RedesignAction.SetAirMouseInvertY(it)) },
+                    modifier = Modifier.weight(1f),
+                )
+                SettingToggleCard(
+                    title = "反向 ←→",
+                    checked = state.airMouseInvertX,
+                    onCheckedChange = { onAction(RedesignAction.SetAirMouseInvertX(it)) },
+                    modifier = Modifier.weight(1f),
+                )
+            }
 
-            // 线性马达震动反馈：打开开关时来一次 80ms 长振自检 —— 立刻能分辨
-            // 「本机没马达」/「系统总振动关了」/「代码没接上」三种情况。
+            // 线性马达震动反馈：总开关。开关本身那一下就是触感自检
+            // （TactileToggleSwitch → modifierToggle：开 = 咔哒，关 = 更轻的一下）。
             val hapticContext = LocalContext.current
-            val haptics = rememberAirTouchHaptics()
+            val crisp = rememberCrispHaptics()
             SettingToggleRow(
                 title = "线性马达震动反馈",
-                subtitle = if (!haptics.hasMotor) {
-                    "本机系统报告没有振动马达，任何应用都振不了"
-                } else {
-                    "模拟鼠标微动与滚轮刻度触感；打开开关会试振一次，没感觉请检查系统设置里的振动"
+                subtitle = when {
+                    !crisp.hasMotor -> "本机系统报告没有振动马达，任何应用都振不了"
+                    crisp.compositionSupported -> "触觉原语"
+                    else -> "本机不支持触觉原语 · 已降级为系统触感"
                 },
                 checked = state.hapticEnabled,
                 onCheckedChange = { on ->
                     onAction(RedesignAction.SetHaptic(on))
-                    if (on) {
-                        haptics.test() // 不看开关状态，就当"试振"用
-                        if (!haptics.hasMotor) {
-                            Toast.makeText(hapticContext, "本机没有振动马达", Toast.LENGTH_SHORT).show()
-                        }
+                    if (on && !crisp.hasMotor) {
+                        Toast.makeText(hapticContext, "本机没有振动马达", Toast.LENGTH_SHORT).show()
                     }
                 },
             )
@@ -171,8 +174,9 @@ fun SettingsScreen(
             }
         }
 
+        // 页脚带上构建标记：诊断卡片删掉之后，这是本机（没有 adb）唯一能确认"手机上装的是哪一版"的地方。
         Text(
-            text = "AirTouch v1.0 · Kotlin Jetpack Compose",
+            text = "AirTouch v1.0 · Kotlin Jetpack Compose · $HAPTIC_BUILD_TAG",
             modifier = Modifier
                 .fillMaxWidth()
                 .padding(top = AirTouchDimens.blockGap),
@@ -206,6 +210,46 @@ private fun SettingToggleRow(
                 Text(title, fontSize = 14.sp, fontWeight = FontWeight.Bold, color = colors.textPrimary)
                 Text(subtitle, fontSize = 11.sp, color = colors.textSecondary)
             }
+            TactileToggleSwitch(checked = checked, onCheckedChange = onCheckedChange)
+        }
+    }
+}
+
+/**
+ * 双列并排用的小开关卡片（「反向 ↑↓ / ←→」那一行）。
+ *
+ * 三条硬约束（都是用户提的）：
+ *  1. **高度和 [SettingToggleRow] 一样**：那一行 = 小字那行的 16dp 上下内边距 ×2 + 标题 + 小字 ≈ 66dp，
+ *     这里没有小字，所以用 40dp 开关 + 上下各 13dp = 66dp 对齐（开关比文字高，正好当标尺）。
+ *  2. **开关与别处同尺寸**（不缩小），所以标题必须短：半屏宽 = (360dp - 20×2 页边距 - 12dp 行距)/2 = 154dp，
+ *     减掉左右 10dp 内边距和 72dp 开关，标题只剩 ~56dp —— 只够放"反向 ↑↓"这种 2 汉字 + 2 窄箭头。
+ *  3. **不要小字**（用户明确）：说明文字一律不写。
+ */
+@Composable
+private fun SettingToggleCard(
+    title: String,
+    checked: Boolean,
+    onCheckedChange: (Boolean) -> Unit,
+    modifier: Modifier = Modifier,
+) {
+    val colors = AirTouchTokens.colors
+    TactileSurface(
+        modifier = modifier,
+        corner = 20.dp,
+        contentPadding = PaddingValues(horizontal = 10.dp, vertical = 13.dp),
+    ) {
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.SpaceBetween,
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            Text(
+                text = title,
+                fontSize = 12.5.sp,
+                fontWeight = FontWeight.Bold,
+                color = colors.textPrimary,
+                maxLines = 1,
+            )
             TactileToggleSwitch(checked = checked, onCheckedChange = onCheckedChange)
         }
     }
@@ -294,9 +338,18 @@ private fun HuePicker(current: Color?, onPick: (Color) -> Unit) {
         AndroidColor.colorToHSV((current ?: Color(0xFFF5B800)).toArgb(), hsv)
         mutableFloatStateOf(hsv[0])
     }
+    // 色相条也是"滑块"：每跨 24° 一格响一次（15 格），不是每帧响
+    val crisp = rememberCrispHaptics()
+    var lastStep by remember { mutableIntStateOf(Int.MIN_VALUE) }
 
     fun pick(x: Float) {
-        val h = (x / widthPx.coerceAtLeast(1f)).coerceIn(0f, 1f) * 360f
+        val f = (x / widthPx.coerceAtLeast(1f)).coerceIn(0f, 1f)
+        val step = (f * 15f).roundToInt()
+        if (step != lastStep) {
+            lastStep = step
+            crisp.sliderTick()
+        }
+        val h = f * 360f
         hue = h
         onPick(accentFromHue(h))
     }

@@ -10,6 +10,7 @@ import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.padding
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.ui.Modifier
 import com.airtouch.app.ui.redesign.theme.AirTouchDimens
 import com.airtouch.app.ui.redesign.theme.AirTouchTokens
@@ -42,6 +43,19 @@ fun RedesignScreenHost(
         RedesignRoute.TOUCHPAD -> 1
         RedesignRoute.KEYBOARD_PORTRAIT -> 2
         else -> -1
+    }
+
+    // 连接结果触感（全 App 只在这里发一次）：
+    //  - 连上 = HapticFeedbackConstants.CONFIRM（原语通道是 CLICK/0.9）
+    //  - 服务端错误 / 连接失败 = REJECT（原语通道是 THUD/0.9，一下闷响表示"不行"）
+    // 放在宿主层而不是控制器里：控制器不持有 View，而降级通道的 performHapticFeedback 需要 View。
+    val crisp = rememberCrispHaptics()
+    LaunchedEffect(state.connected) {
+        if (state.connected) crisp.connectSuccess()
+    }
+    LaunchedEffect(state.statusText) {
+        val text = state.statusText
+        if (text.startsWith("错误") || text == "连接失败") crisp.errorReject()
     }
 
     Column(

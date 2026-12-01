@@ -45,6 +45,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.text.TextRange
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
@@ -311,6 +312,7 @@ fun FlatKeyboardScreen(
                 } else {
                     KeyboardToolbar(
                         t9Mode = state.t9Mode,
+                        shiftLocked = "Shift" in state.stickyModifiers,
                         onToggleT9 = { onAction(RedesignAction.SetT9(!state.t9Mode)) },
                         onAction = onAction,
                         onScreenshot = {
@@ -382,19 +384,22 @@ fun FlatKeyboardScreen(
 }
 
 // ---------------------------------------------------------------------------
-// 工具条：Esc | 切换9键 | 十字摇杆 | Del | 截图
+// 工具条：Shift | 切换9键 | 十字摇杆 | Del | 截图
 // ---------------------------------------------------------------------------
 
 @Composable
 private fun KeyboardToolbar(
     t9Mode: Boolean,
+    shiftLocked: Boolean,
     onToggleT9: () -> Unit,
     onAction: (RedesignAction) -> Unit,
     onScreenshot: () -> Unit,
 ) {
-    // Esc / 切换9键 这一行压到原来的 0.6 倍高；工具键 weight(1f) 等宽。
+    // 工具行压到原来的 0.6 倍高；工具键 weight(1f) 等宽。
     // r37 任务 3：九键模式下补的那个 Ctrl 已删（九键最左列虽然被 68dp 音节栏占掉，
     // 但工具栏不需要 Ctrl —— 删掉这一栏按键均匀排布，其余按键一个不动）。
+    // 用户要求（r48）：这一格原来是最左边的 Esc，改成 **Shift**（手机上 Esc 基本用不到，
+    // 而半屏键盘打大写字母全靠 ⇧）。实现与横屏工具行的 Shift 完全一致：粘滞修饰键 + 高亮＝已锁定。
     val toolH = AirTouchDimens.portraitKeyHeight * 0.6f * KeyboardScale
     Row(
         modifier = Modifier
@@ -404,12 +409,13 @@ private fun KeyboardToolbar(
         verticalAlignment = Alignment.CenterVertically,
     ) {
         FlatKeycap(
-            label = "Esc",
-            onClick = { onAction(RedesignAction.PressKey("Esc")) },
+            label = "⇧",
+            onClick = { onAction(RedesignAction.ToggleSticky("Shift")) },
             modifier = Modifier
                 .weight(1f)
                 .height(toolH),
             variant = FlatKeyVariant.FUNCTION,
+            stickyLocked = shiftLocked,
             fontSize = 10.sp,
         )
         FlatKeycap(
@@ -774,13 +780,19 @@ private fun T9LeftRail(
 @Composable
 private fun RailCell(text: String, highlight: Boolean, cellHeight: Dp, onClick: () -> Unit) {
     val colors = AirTouchTokens.colors
+    // 这是全项目唯一一处 Material `clickable`：它本身不带震动，但手势由它调度，
+    // 所以触感也要从这里发（否则这一列点了没反馈）。不要改成 pointerInput + clickable 双份 —— 会叠两下。
+    val crisp = rememberCrispHaptics()
     Box(
         modifier = Modifier
             .fillMaxWidth()
             .height(cellHeight)
             .clip(RoundedCornerShape(AirTouchDimens.radiusKey))
             .background(colors.kbKeyFn)
-            .clickable(onClick = onClick),
+            .clickable {
+                crisp.keyTap()
+                onClick()
+            },
         contentAlignment = Alignment.Center,
     ) {
         Text(
@@ -948,32 +960,48 @@ private fun SystemImeInputBar(
     onBackspace: () -> Unit,
 ) {
     val colors = AirTouchTokens.colors
-    // 零宽哨兵：框里**始终**留一个看不见的 \u200B。
-    // 为什么需要它：`onValueChange` 只在文本真的变化时才触发 —— 框里空着时按退格不产生任何变化，
-    // 于是一次 Backspace 都发不出去（用户反馈"空框时电脑上的字删不掉"）。留着哨兵，退格至少会让
-    // 文本变化（哨兵被删掉），就能识别成"用户按了退格"并补发一次。
-    var value by remember { mutableStateOf(TextFieldValue(SENTINEL)) }
+    // 框里的内容 = 零宽哨兵 + 用户输入。**光标必须停在哨兵之后**（初始 selection = 1）：
+    // 停在 0（哨兵之前）时输入法把字插到哨兵前面，文本变成 "h\u200B"，哨兵不在开头 →
+    // 旧代码当成"哨兵被删"补发一次退格，于是**每按一个键电脑上收到的都是退格**（"打不出英文"）。
+    var value by remember { mutableStateOf(TextFieldValue(SENTINEL, TextRange(SENTINEL.length))) }
+    // 我们**认为**电脑上已经由这个框打出来的文本。所有比较都以它为准，而不是上一帧的框内容 ——
+    // 组词区里的拼音从来没发出去过，中文上屏时因此不会凭空给电脑补一堆退格。
+    var sent by remember { mutableStateOf("") }
     BasicTextField(
         value = value,
         onValueChange = { v ->
-            val old = value.text.replace(SENTINEL, "")     // 真实文本（不含哨兵）
             val rawNew = v.text
-            val new = rawNew.replace(SENTINEL, "")
-            // 哨兵必须在开头；被删掉了就补回来
-            value = if (rawNew.startsWith(SENTINEL)) v else TextFieldValue(SENTINEL + new)
-            // 组词中（拼音还没上屏）：一个字都不发，行为维持原样
-            if (v.composition == null) {
-                when {
-                    // ① 变长 = 末尾追加：把多出来的真实字符发走；中间插字仍忽略（没法映射成按键）
-                    new.length > old.length && new.startsWith(old) ->
-                        onText(new.substring(old.length))
-                    // ② 变短 = 末尾删除：每删掉一个真实字符补一次 Backspace（一次全选最多补 64 个）
-                    new.length < old.length && old.startsWith(new) ->
-                        repeat((old.length - new.length).coerceAtMost(64)) { onBackspace() }
-                    // ③ 哨兵被删掉（真实文本长度没变）＝ 这次退格删的是哨兵本身，也算一次退格
-                    !rawNew.startsWith(SENTINEL) ->
-                        onBackspace()
-                }
+            val fresh = rawNew.replace(SENTINEL, "")
+            // 哨兵被输入法整段替换掉了：补回来，并且**保留光标与组词区**（一起后移一位）。
+            // 旧代码直接 `TextFieldValue(SENTINEL + fresh)`：光标被扔回 0、组词区被清空，
+            // 输入法下一次提交就插错位置，然后被误判成退格 —— 英文/带联想的输入法全军覆没。
+            value = if (rawNew.startsWith(SENTINEL)) {
+                v
+            } else {
+                TextFieldValue(
+                    text = SENTINEL + fresh,
+                    selection = v.selection.shiftedBy(SENTINEL.length, SENTINEL.length + fresh.length),
+                    composition = v.composition?.shiftedBy(
+                        SENTINEL.length,
+                        SENTINEL.length + fresh.length,
+                    ),
+                )
+            }
+            // 把框里的内容**镜像**到电脑上：算出与 sent 的公共前缀，多出来的尾巴先退格、再打字。
+            // 追加、替换（英文候选词纠错、拼音上屏成汉字）、中间插字、整段删除全都自洽；
+            // 拼音组词期间电脑上会先出现拼音，上屏时被自动改正 —— 最终状态总是对的。
+            val common = commonPrefixLength(sent, fresh)
+            val deletes = sent.length - common
+            repeat(deletes.coerceAtMost(MaxImeBackspaces)) { onBackspace() }
+            if (fresh.length > common) onText(fresh.substring(common))
+            // 空框按退格：真实文本没变化（镜像也没东西可删），但用户确实想删电脑上的字 —— 补一次。
+            if (deletes == 0 && fresh.isEmpty() && !rawNew.startsWith(SENTINEL)) onBackspace()
+            sent = fresh
+            // 小框写满了就清一下：它只是本机回显，电脑上的字不动，所以 sent 同步清零。
+            // 组词期间不清（会把输入法的组词区打断），等上屏那一下再清。
+            if (imeBoxUnits(fresh) >= ImeBoxClearUnits && v.composition == null) {
+                value = TextFieldValue(SENTINEL, TextRange(SENTINEL.length))
+                sent = ""
             }
         },
         modifier = Modifier
@@ -1005,6 +1033,38 @@ private fun SystemImeInputBar(
 
 /** [SystemImeInputBar] 的零宽哨兵：用户看不见，只为了让"空框按退格"也能产生一次文本变化。 */
 private const val SENTINEL = "\u200B"
+
+/**
+ * 小框里的"占位单位"：ASCII 记 1、汉字/全角记 2（正是半角与全角的宽度比），
+ * 攒到 [ImeBoxClearUnits] 就自动清空 —— 半角框装 44 个英文字符、或 22 个汉字。
+ */
+private fun imeBoxUnits(text: String): Int {
+    var units = 0
+    for (c in text) units += if (c.code < 0x2E80) 1 else 2
+    return units
+}
+
+/** 小框攒到这么多"单位"（≙ 22 个汉字 / 44 个英文字符）就清空，见 [imeBoxUnits]。 */
+private const val ImeBoxClearUnits = 44
+
+/** 一次编辑最多补多少次退格（防"全选 + 删除"在极端情况下狂发帧）。 */
+private const val MaxImeBackspaces = 64
+
+/**
+ * 两个字符串的公共前缀长度。
+ *
+ * 按 UTF-16 码元逐个比：只在**相同码元**上推进，所以不会切在一个代理对中间。
+ */
+private fun commonPrefixLength(a: String, b: String): Int {
+    val limit = minOf(a.length, b.length)
+    var i = 0
+    while (i < limit && a[i] == b[i]) i++
+    return i
+}
+
+/** 把 [TextRange] 整体后移 [delta] 并夹进 `[0, max]`：补哨兵后光标与组词区都要跟着挪。 */
+private fun TextRange.shiftedBy(delta: Int, max: Int): TextRange =
+    TextRange((start + delta).coerceIn(0, max), (end + delta).coerceIn(0, max))
 
 /**
  * 「最近发送按键」那一行的显示文本：把 `RedesignContract` 拼进 [RedesignUiState.lastKeyLog] 的

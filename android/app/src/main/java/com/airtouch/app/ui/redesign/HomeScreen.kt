@@ -234,8 +234,73 @@ import kotlin.math.sin
  *       `644`（ni + h…）现在首选就是「你好」（hao 是前缀匹配），`6442` 也首选「你好」；排序为
  *       完整整词 → 半截整词 → 完整字组合 → 半截猜字，并加读音一致性校验（防「尼姑」被 hu 抬分）；
  *       左栏在拼到一半时列出的音节**点得动**（`onSyllable` 会补齐缺的数字）。候选栏不再整条空掉。
+ * r39–r41 = 震动排障（结论：这台机器的马达 + ROM 缩放下，`createOneShot` 短脉冲要 ≥70ms 才有感觉，
+ *       所以旧实现里 15/25/40/60ms 的 tick/click 全都"计数在涨、就是没感觉"，只有 80ms 的试振能震）。
+ *       期间顺手修掉两个真 bug：触摸板点按有 5 处压根没调用触感；设置页诊断文字写在页面主体里导致
+ *       每次触感都重组整页、把正在按的按钮的 `pointerInput` 打断（松手的 onTap 永远丢）。
+ * r42 = **触觉系统整体重做**（用户要求）：删掉 `Haptics.kt`（固定毫秒 `createOneShot` 全部移除），
+ *       新增 `CrispHaptics.kt` —— Android 11+ 走 `VibrationEffect.Composition` 触觉原语
+ *       （CLICK/TICK/THUD/LOW_TICK/QUICK_RISE/QUICK_FALL + 0.35f~0.9f 浮点强度，按 X 轴马达谐振驱动，
+ *       清脆、不需要毫秒），`areAllPrimitivesSupported` 不满足则整体平滑降级到
+ *       `HapticFeedbackConstants`（KEYBOARD_TAP/CLOCK_TICK/CONTEXT_CLICK/CONFIRM/REJECT）。
+ *       语义方法：mouseDown/mouseUp/mouseClick/dragLock、scrollTick（严格绑滚轮步进 + 30ms 闸门）、
+ *       sliderTick/sliderSpringBack、resetSnap、lensCover(open/close)、keyTap/keySwipeUp（18.dp 阈值）、
+ *       modifierToggle、cursorScrub、connectSuccess/errorReject；调用点只声明语义，不写数值。
+ *       同时把自定义按钮的手指手势统一成 `pointerInput` 直调（并修掉 `pointerInput(onClick)` 这个
+ *       会打断手势的 key），全项目仅存的一处 Material `clickable`（九键音节栏）也补上了触感，无叠加。
+ * r44 = **按用户要求撤销 r43 的"震动强度/时长可调"**：两个滑条、`SetHapticAmplitude/Length`、
+ *       `RedesignPrefs.haptic_amplitude/haptic_length`、`CrispHaptics` 里的增益与尾部补脉冲全部删除，
+ *       回到 r42 的固定语义触感（各 cue 强度写死在 `stepsFor` 里）。**本身不含任何新功能**，
+ *       唯一区别是构建标记变成 `r44-reverted-to-r42` —— 手机上如果已经装了 r43（带两个滑条），
+ *       装这一版即可回到原来的手感。
+ * r45 = **修「触控板不能双指滑动」**（用户报的 bug）。根因在双指分类那一句：
+ *       `if (zoom != 1f) 捏合 else 滚动`，而 `detectTransformGestures` 给的 zoom 是**相对上一帧**的
+ *       两指间距比 —— 两指平行滑动时它几乎不可能精确等于 `1.0f`（触控采样噪声、两指不同步），
+ *       于是**几乎每一次双指滑动都被判成捏合**、只发 touch 帧（服务端那台机器 SM_MAXIMUMTOUCHES=0，
+ *       没有数字化仪 → 回退 Ctrl+滚轮且 scale≈1.0 → 电脑上等于什么都没发生），滚轮帧永远发不出去。
+ *       日志佐证：两小时重度使用里带 `delta` 的 scroll 帧只有 ~10 条（还夹着一条横向），
+ *       其余 900 多条全是滚轮键的 ±15 —— 说明这条支路能走通，只是被捏合抢了。
+ *       现在：手势开始时记下两指间距（`calculateCentroidSize`），把 zoom 换算成「张开/收拢了多少
+ *       像素」，超过 `PinchSlopPx`(12px) 才算捏合；touch 的 `down` 改成**判定成捏合的那一刻才补发**，
+ *       双指滚动全程不产生任何 touch 帧；滚动轴在本次手势里锁一次（斜着滑不再在两轴之间来回抖）。
+ *       触控板右下角那行小字会实时显示「双指：滚动 · 已发 N 帧」/「双指：捏合 ×1.02」——
+ *       本机没有 adb，这行字就是确认分类结果的唯一手段。触控板页与键盘页浮动小触控板共用同一实现。
+ * r46 = 双指判定**定稿**（用户点出的 r45 漏洞 + 他拍的方案）：r45 只锁了「捏合→不再变滚动」，
+ *       **没锁「滚动→捏合」** —— 每帧都在重判，于是滑到一半两指自然靠拢超过 12px 时，
+ *       会把剩下的滑动当场改判成缩放。r46 改成三段式：
+ *       ①**判定窗口**：两指落下后先什么都不发，等第一个明确信号（通常 1~2 帧，感觉不到）；
+ *       ②**主导权**：间距变化 ≥12px **且比累计平移量还大** → 锁捏合；累计平移 ≥24px → 锁滚动
+ *         （"比平移还大"这条专门防"滑着滑着两指靠拢"被误判成缩放）；
+ *       ③**锁死**：判定后本手势不再改判，直到抬手 —— 锁成滚动后 **zoom 全程被丢弃**、
+ *         一个 touch 帧都不发（用户要的就是这个）。滚动轴改用**累计**方向来定（单帧 1px 会定反）。
+ * r47 = 三件事（用户提的）：
+ *  ①**设置页拆掉马达调试那一堆**：触感诊断卡片（计数 / 最近事件 / 8 个试听按钮 / 强制降级 A/B 开关）
+ *    连同 `CrispDiag` 进程级计数器、`CrispHaptics.probe()`、`diagnostics` 全部删除，源码里只留 `Log`。
+ *    触感开关的小字只剩「触觉原语」（没有马达 / 不支持原语时才有额外说明）；构建标记挪到页脚，
+ *    本机没有 adb，那是唯一能确认"装的是哪一版"的地方。
+ *  ②**鼠标反向（上下）/（左右）并排一行、各自独立容器**：新增 `SettingToggleCard`（标题/说明/开关竖排）
+ *    + `TactileToggleSwitch(compact = true)`（52×30，尺寸全由轨道宽高派生）。
+ *  ③**系统输入法那个小框**（`SystemImeInputBar`）两个 bug：
+ *    · 打不出英文 —— 初始光标停在哨兵**之前**（selection=0），输入法把字插到哨兵前面后哨兵不在开头，
+ *      旧代码判成"哨兵被删"补发一次退格，于是每按一个键电脑上收到的都是退格；而且它把值重建成
+ *      `TextFieldValue(SENTINEL + new)`，光标被扔回 0、组词区被清空，输入法下一次提交继续插错位置。
+ *      现在初始光标在哨兵之后，补哨兵时用 `shiftedBy` 保住光标与组词区。
+ *    · 发送逻辑改成**镜像**：记录"电脑上已由本框打出的文本"`sent`，每帧算它与框内文本的公共前缀，
+ *      多出来的尾巴先补退格再打字（追加 / 替换 / 中间插字 / 整段删除全自洽，拼音上屏也能自我改正）。
+ *    · 小框写满就清：`imeBoxUnits` 按半角 1 / 全角 2 计数，到 44 个单位（≙22 汉字）自动清空，
+ *      电脑上的字不受影响（只是本机回显）。
+ * r48 = 三件事（用户提的）：
+ *  ①**修「设置里的开关只能按一次」**（关上就再也打不开，要退出设置页重进）：`TactileToggleSwitch` 的
+ *    `pointerInput(enabled)` key 恒为 true、协程从不重启，块里直接读 `checked` 于是**冻结在第一次组合**
+ *    的那一份 —— 每次点都算出同一个目标值，第二次起就是空操作。改成按 r42 的约定走 `rememberUpdatedState`。
+ *    顺手把 `FlatKeycap` 的 `pressCue` 也改成最新值（同理被冻结 → 粘滞键锁定/解锁那一下的触感一直是旧的）。
+ *  ②**「鼠标反向 ↑↓ / ←→」和别的设置行一样高、且不要小字**：去掉副标题，开关恢复**与别处同尺寸**
+ *    （不再是 52×30 的小号），用「40dp 开关 + 上下各 13dp = 66dp」对齐普通设置行的高度；
+ *    标题必须短（半屏宽只够 2 汉字 + 2 个窄箭头），所以写成"反向 ↑↓"。
+ *  ③**半屏键盘工具条最左边的 Esc 改成 Shift**：手机上 Esc 基本用不到，打大写字母全靠 ⇧；
+ *    实现与横屏工具行一致（`ToggleSticky("Shift")` + 锁定高亮）。
  */
-private const val BUILD_TAG = "r38"
+private const val BUILD_TAG = "r48"
 
 @Composable
 fun HomeScreen(
@@ -703,8 +768,8 @@ private fun LensCover(
     modifier: Modifier = Modifier,
 ) {
     val colors = AirTouchTokens.colors
-    // 真正的振动器实现（见 Haptics.kt）：开关关闭时是空操作，这里不用再判断。
-    val haptics = rememberAirTouchHaptics()
+    // 机械镜头盖的触感：开 = QUICK_RISE + CLICK（升起后咔一下），合 = QUICK_FALL + THUD（落下闷响）
+    val crisp = rememberCrispHaptics()
 
     // 对角开合：spring(dampingRatio = 0.75, stiffness = 400) —— 约 200ms，带轻微物理回弹
     val progress by animateFloatAsState(
@@ -735,10 +800,11 @@ private fun LensCover(
     // 整块区域就这一张画布：模块画在正中央，画布本身透明 —— 模块之外什么都没有，
     // 主页背景直接透出来（没有卡片、没有外框、没有文字）。
     Canvas(
-        modifier = modifier.pointerInput(onTap) {
+        modifier = modifier.pointerInput(Unit) {
             detectTapGestures(
                 onPress = {
-                    haptics.tick()
+                    // open = 当前叶片状态：此刻还开着 → 这一下是「合」，反之是「开」
+                    crisp.lensCover(isOpening = !open)
                     tryAwaitRelease()
                 },
                 onTap = { onTap() },

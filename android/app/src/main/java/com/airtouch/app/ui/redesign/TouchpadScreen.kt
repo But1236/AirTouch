@@ -153,8 +153,8 @@ private fun TouchpadWheelKey(
     modifier: Modifier = Modifier,
 ) {
     val colors = AirTouchTokens.colors
-    // 滚轮刻度：稍强 click 档（真马达，见 rememberAirTouchHaptics）
-    val haptics = rememberAirTouchHaptics()
+    // 滚轮刻度：每发出 1 个单位滚轮增量响一次（见 CrispHaptics.scrollTick）
+    val crisp = rememberCrispHaptics()
     val ribOffset = remember { mutableFloatStateOf(0f) }
     var accumulated by remember { mutableFloatStateOf(0f) }
     Box(
@@ -167,12 +167,12 @@ private fun TouchpadWheelKey(
                     accumulated += drag
                     while (accumulated >= tick) {
                         accumulated -= tick
-                        haptics.click()
+                        crisp.scrollTick()
                         onScroll(15)
                     }
                     while (accumulated <= -tick) {
                         accumulated += tick
-                        haptics.click()
+                        crisp.scrollTick()
                         onScroll(-15)
                     }
                 },
@@ -184,6 +184,8 @@ private fun TouchpadWheelKey(
             modifier = Modifier.fillMaxSize(),
             corner = AirTouchDimens.pairButtonCorner,
             contentPadding = PaddingValues(0.dp),
+            // 滚轮按下去 = 鼠标中键单击
+            pressCue = HapticCue.MOUSE_CLICK,
         ) { /* 纹路由上层覆盖 */ }
         Box(
             modifier = Modifier

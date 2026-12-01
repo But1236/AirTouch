@@ -1,0 +1,27 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 400 400" width="400" height="400" role="img" aria-label="AirTouch">
+  <!--
+    AirTouch 标志（单色等宽线稿版，无背景，任意底色可用）
+
+    几何（与设计稿数值一一对应）：
+    · 线宽 9，横臂中心线 60（170→230，两端垂直平切、切角 0°、切深 0），
+      竖臂中心线 122（T(200,139) → B(200,261)）
+    · 射线与水平线夹角 α=30°（斜率 tan30°=0.5774），与竖臂内角 β=60°；
+      上射线中心线 T(200,139) → E_TR(306,200.2)，长 √(106²+61.2²)=122.4
+    · 射线最外端被水平线切掉：只保留 y≤195 与 y≥205，裁口落点
+      上 C_TR(296.99,195) / 下 C_BL(103.01,205)，可见段长 56/sin30°=112
+    · 竖臂与两条射线在同一条折线里 miter 连接，所以 T、B 处是尖角；
+      折线中段（195<y<205）被裁掉，由单独的竖臂路径补上，两条同色路径重叠
+    · 横臂单独用矩形画：这样端头才是 0° 垂直平切（描边端头做不到自定义切角）
+  -->
+  <defs>
+    <clipPath id="at-trim">
+      <rect x="0" y="0" width="400" height="195"/>
+      <rect x="0" y="205" width="400" height="195"/>
+    </clipPath>
+  </defs>
+  <path fill="#0B0B0C" stroke="none" d="M 170 195.5 L 230 195.5 L 230 204.5 L 170 204.5 Z"/>
+  <g fill="none" stroke="#0B0B0C" stroke-width="9" stroke-linecap="butt" stroke-linejoin="miter">
+    <path d="M 200 139 V 261"/>
+    <path d="M 94 199.8 L 200 261 V 139 L 306 200.2" clip-path="url(#at-trim)"/>
+  </g>
+</svg>

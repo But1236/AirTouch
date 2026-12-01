@@ -78,3 +78,7 @@ _cc/
 # ---- local working note, not part of the repo ----
 docs/vibration-task.md
 
+
+# ---- 正式签名密钥库配置（含口令，绝不入库）----
+android/keystore.properties
+

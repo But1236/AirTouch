@@ -3,12 +3,14 @@ using System.Diagnostics;
 using System.IO;
 using System.Windows;
 using System.Windows.Controls;
+using System.Windows.Controls.Primitives;
 using System.Windows.Input;
 using System.Windows.Media;
 using System.Windows.Media.Animation;
 using System.Windows.Media.Effects;
 using System.Windows.Media.Imaging;
 using System.Windows.Shapes;
+using System.Windows.Shell;
 using System.Windows.Threading;
 using AirTouch.Core;
 
@@ -49,6 +51,10 @@ public partial class MainWindow : Window
         _mouse = new Win32MouseController(log);
 
         InitializeComponent();
+        // 自绘标题栏：整窗都参与命中测试（WindowStyle=None 后 WindowChrome 默认只会
+        // 暴露标题栏区域），并同步一次最大化/还原图标。
+        WindowChrome.SetIsHitTestVisibleInChrome(this, true);
+        SyncWindowChromeState();
         _accentRadios = new[] { AccentAmber, AccentCyan, AccentMint, AccentCoral, AccentViolet };
 
         _server = CreateServer(_options);
@@ -651,6 +657,105 @@ public partial class MainWindow : Window
         AppearancePanel.Visibility = ReferenceEquals(sender, TabAppearance) ? Visibility.Visible : Visibility.Collapsed;
         ControlPanel.Visibility = ReferenceEquals(sender, TabControl) ? Visibility.Visible : Visibility.Collapsed;
         NetworkPanel.Visibility = ReferenceEquals(sender, TabNetwork) ? Visibility.Visible : Visibility.Collapsed;
+    }
+
+    // --------------------------- 自绘标题栏 ---------------------------
+
+    private void OnTitleBarMouseLeftButtonDown(object sender, MouseButtonEventArgs e)
+    {
+        // 命中按钮（最小化 / 最大化 / 关闭）时不拖动：顺着可视树往上找 ButtonBase。
+        // 用 PreviewMouseLeftButtonDown 是有意的 —— Button 的 MouseLeftButtonDown 是冒泡事件，
+        // 会被 Button 自己先吃掉，永远到不了标题栏的处理器。
+        for (DependencyObject? node = e.OriginalSource as DependencyObject; node is not null;
+             node = VisualTreeHelper.GetParent(node))
+        {
+            if (node is ButtonBase)
+            {
+                return;
+            }
+        }
+
+        if (e.ClickCount == 2)
+        {
+            ToggleWindowState();
+            e.Handled = true;
+            return;
+        }
+
+        if (e.ClickCount != 1 || e.ButtonState != MouseButtonState.Pressed)
+        {
+            return;
+        }
+
+        // 最大化状态下先还原再跟着鼠标走，手感接近系统标题栏（还原比例按窗口宽度粗略还原）。
+        if (WindowState == WindowState.Maximized)
+        {
+            var mouseOnScreen = PointToScreen(e.GetPosition(this));
+            var ratio = Math.Min(1.0, Math.Max(0.0, mouseOnScreen.X / Math.Max(1.0, ActualWidth)));
+            WindowState = WindowState.Normal;
+            Left = mouseOnScreen.X - RestoreBounds.Width * ratio;
+            Top = Math.Max(0, mouseOnScreen.Y - TitleBar.ActualHeight / 2);
+        }
+
+        try
+        {
+            DragMove();
+        }
+        catch (InvalidOperationException)
+        {
+            // 鼠标在 DragMove 期间已经松开（或窗口已关闭），忽略
+        }
+
+        e.Handled = true;
+    }
+
+    private void OnTitleBarMouseMove(object sender, MouseEventArgs e)
+    {
+        // 从「关闭」按钮移回标题栏空白处时，把 Windows 恢复成默认箭头光标
+        if (e.LeftButton == MouseButtonState.Released && Cursor != Cursors.Arrow)
+        {
+            Cursor = Cursors.Arrow;
+        }
+    }
+
+    private void OnTitleBarMouseRightButtonUp(object sender, MouseButtonEventArgs e)
+    {
+        // 原生标题栏的右键系统菜单，这里补回来（最大化时也能用「还原 / 移动 / 关闭」）
+        if (e.OriginalSource is DependencyObject source && Window.GetWindow(source) == this)
+        {
+            SystemCommands.ShowSystemMenu(this, PointToScreen(e.GetPosition(this)));
+        }
+    }
+
+    private void OnMinimizeClick(object sender, RoutedEventArgs e) =>
+        WindowState = WindowState.Minimized;
+
+    private void OnMaximizeRestoreClick(object sender, RoutedEventArgs e) => ToggleWindowState();
+
+    private void OnCloseWindowClick(object sender, RoutedEventArgs e) => Close();
+
+    private void ToggleWindowState() =>
+        WindowState = WindowState == WindowState.Maximized ? WindowState.Normal : WindowState.Maximized;
+
+    private void OnWindowStateChanged(object? sender, EventArgs e) => SyncWindowChromeState();
+
+    /// <summary>
+    /// 最大化按钮的图标要在「最大化 / 还原」之间切换。首次调用会临时订阅
+    /// StateChanged，用来覆盖 XAML 里 WindowState="Maximized" 这种启动即最大化的写法
+    /// （那一次状态变化发生在 InitializeComponent 期间，字段还没赋值）。
+    /// </summary>
+    private void SyncWindowChromeState()
+    {
+        if (MaximizeIcon is null)
+        {
+            StateChanged -= OnWindowStateChanged;
+            StateChanged += OnWindowStateChanged;
+            return;
+        }
+
+        MaximizeIcon.SetResourceReference(
+            System.Windows.Shapes.Path.DataProperty,
+            WindowState == WindowState.Maximized ? "IcoWinRestore" : "IcoWinMaximize");
     }
 
     private void OnOpenSettingsClick(object sender, RoutedEventArgs e)

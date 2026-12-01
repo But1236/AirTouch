@@ -1,0 +1,5 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <!-- 自适应图标背景层：与 logo 底板同色，遮罩形状由系统决定 -->
+    <color name="ic_launcher_background">#FF0B0B0C</color>
+</resources>

@@ -15,7 +15,8 @@
     <ApplicationManifest>app.manifest</ApplicationManifest>
     <Product>AirTouch Server</Product>
     <AssemblyTitle>AirTouch 手机遥控服务端</AssemblyTitle>
-    <Version>2.0.3</Version>
+    <Version>2.0.4</Version>
+    <ApplicationIcon>airtouch.ico</ApplicationIcon>
   </PropertyGroup>
 
   <ItemGroup>

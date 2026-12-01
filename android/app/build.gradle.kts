@@ -1,10 +1,20 @@
 // AirTouch Android 客户端 —— app 模块
+import java.util.Properties
+
 plugins {
     id("com.android.application")
     id("org.jetbrains.kotlin.android")
 }
 
 android {
+    // ---- 正式（release）签名 ----
+    // 密钥库信息放在 android/keystore.properties（已 gitignore，不入库）。
+    // 文件缺失时 release 构建自动退回 debug 密钥，任何环境都能出可安装包。
+    val releaseProps = Properties().apply {
+        val f = rootProject.file("keystore.properties")
+        if (f.exists()) f.inputStream().use { load(it) }
+    }
+    val hasReleaseKey = !releaseProps.getProperty("storeFile").isNullOrBlank()
     namespace = "com.airtouch.app"
     compileSdk = 34
 
@@ -12,11 +22,20 @@ android {
         applicationId = "com.airtouch.app"
         minSdk = 26
         targetSdk = 34
-        versionCode = 4
-        versionName = "2.0.3"
+        versionCode = 5
+        versionName = "2.0.4"
     }
 
     signingConfigs {
+        // 正式签名条目；缺 keystore.properties 时字段为空，不会被选中。
+        create("release") {
+            if (hasReleaseKey) {
+                storeFile = file(releaseProps.getProperty("storeFile"))
+                storePassword = releaseProps.getProperty("storePassword")
+                keyAlias = releaseProps.getProperty("keyAlias")
+                keyPassword = releaseProps.getProperty("keyPassword")
+            }
+        }
         // 命令行/沙箱构建若无权写 ~/.android/debug.keystore，可用此环境变量指向一份固定的
         // debug 密钥库；未设置时完全保持 AGP 默认行为，Android Studio 常规构建不受影响。
         getByName("debug") {
@@ -31,9 +50,8 @@ android {
 
     buildTypes {
         release {
-            // 用仓库里那份 debug 密钥签名：release 包默认 unsigned，侧载会被系统拒装。
-            // 只影响签名，不动 minify/shrink 与其它构建参数。
-            signingConfig = signingConfigs.getByName("debug")
+            // 优先用正式 release 密钥签名（自带应用图标与自有证书）；无密钥库时退回 debug。
+            signingConfig = if (hasReleaseKey) signingConfigs.getByName("release") else signingConfigs.getByName("debug")
             // 不开启混淆压缩，避免在无编译环境时引入额外风险；规则文件仍然提供。
             isMinifyEnabled = false
             isShrinkResources = false
